@@ -145,7 +145,7 @@ export default function Home() {
         context.save();
         context.translate(center.x, center.y);
         context.rotate(radians);
-        context.fillStyle = "rgba(185, 255, 79, 0.14)";
+        context.fillStyle = "rgba(255, 61, 184, 0.14)";
         context.fillRect(-selection.width / 2, -selection.height / 2, selection.width, selection.height);
         context.restore();
       }
@@ -153,7 +153,7 @@ export default function Home() {
       context.save();
       context.translate(center.x, center.y);
       context.rotate(radians);
-      context.strokeStyle = "#b9ff4f";
+      context.strokeStyle = "#ff3db8";
       context.lineWidth = Math.max(2 * unit, 2);
       context.setLineDash(previewBlur ? [] : [8 * unit, 5 * unit]);
       context.strokeRect(-selection.width / 2, -selection.height / 2, selection.width, selection.height);
@@ -168,7 +168,7 @@ export default function Home() {
           [-selection.width / 2, selection.height / 2],
         ];
         context.setLineDash([]);
-        context.fillStyle = "#b9ff4f";
+        context.fillStyle = "#ff3db8";
         context.strokeStyle = "#111211";
         context.lineWidth = 1.5 * unit;
         for (const [x, y] of corners) {
@@ -178,12 +178,12 @@ export default function Home() {
         context.beginPath();
         context.moveTo(0, -selection.height / 2);
         context.lineTo(0, -selection.height / 2 - rotationGap);
-        context.strokeStyle = "#b9ff4f";
+        context.strokeStyle = "#ff3db8";
         context.lineWidth = 2 * unit;
         context.stroke();
         context.beginPath();
         context.arc(0, -selection.height / 2 - rotationGap, 7 * unit, 0, Math.PI * 2);
-        context.fillStyle = "#b9ff4f";
+        context.fillStyle = "#ff3db8";
         context.fill();
         context.strokeStyle = "#111211";
         context.stroke();
