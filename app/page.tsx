@@ -212,7 +212,7 @@ export default function Home() {
   }, []);
 
   const loadFile = useCallback(
-    (file: File) => {
+    (file: File, source: "file" | "clipboard" = "file") => {
       if (!file.type.startsWith("image/")) {
         showNotice("이미지 파일만 열 수 있어요.", "error");
         return;
@@ -254,6 +254,7 @@ export default function Home() {
         setEditMode("blur");
         setHasImage(true);
         cancelSelection();
+        if (source === "clipboard") showNotice("클립보드 이미지를 편집기에 붙여넣었어요.", "success");
         URL.revokeObjectURL(objectUrl);
       };
       image.onerror = () => {
@@ -270,6 +271,33 @@ export default function Home() {
     if (file) loadFile(file);
     event.target.value = "";
   };
+
+  const loadClipboardBlob = useCallback(
+    (blob: Blob) => {
+      const subtype = blob.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+      const file = new File([blob], `clipboard-image-${Date.now()}.${subtype}`, {
+        type: blob.type || "image/png",
+      });
+      loadFile(file, "clipboard");
+    },
+    [loadFile],
+  );
+
+  const pasteFromClipboard = useCallback(async () => {
+    try {
+      if (!navigator.clipboard?.read) throw new Error("unsupported");
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find((type) => type.startsWith("image/"));
+        if (!imageType) continue;
+        loadClipboardBlob(await item.getType(imageType));
+        return;
+      }
+      showNotice("클립보드에 이미지가 없어요. 이미지를 먼저 복사해 주세요.", "error");
+    } catch {
+      showNotice("이미지를 복사한 뒤 이 화면에서 Ctrl/⌘ + V를 눌러 주세요.", "error");
+    }
+  }, [loadClipboardBlob, showNotice]);
 
   const handleDrop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
@@ -587,6 +615,26 @@ export default function Home() {
   }, [blurAmount, pendingSelection, renderOverlay, zoom]);
 
   useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const imageFile = Array.from(event.clipboardData?.files ?? []).find((file) => file.type.startsWith("image/"));
+      if (imageFile) {
+        event.preventDefault();
+        loadClipboardBlob(imageFile);
+        return;
+      }
+
+      const imageItem = Array.from(event.clipboardData?.items ?? []).find((item) => item.type.startsWith("image/"));
+      const blob = imageItem?.getAsFile();
+      if (blob) {
+        event.preventDefault();
+        loadClipboardBlob(blob);
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [loadClipboardBlob]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
       const isFormControl = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
@@ -683,17 +731,25 @@ export default function Home() {
           )}
         </div>
 
-        <button
+        <div
           className={`dropzone ${hasImage ? "is-hidden" : ""}`}
-          type="button"
+          role="button"
+          tabIndex={0}
           onClick={() => fileInputRef.current?.click()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") fileInputRef.current?.click();
+          }}
           aria-label="이미지 선택"
         >
           <span className="upload-icon" aria-hidden="true"><b>↑</b></span>
-          <strong>이미지를 여기로 끌어오세요</strong>
-          <span>또는 클릭해서 파일 선택</span>
-          <small>JPG, PNG, WEBP · 최대 3,200px로 안전하게 처리</small>
-        </button>
+          <strong>이미지를 끌어오거나 붙여넣으세요</strong>
+          <span>복사한 이미지에서 Ctrl/⌘ + V</span>
+          <div className="dropzone-actions">
+            <button type="button" onClick={(event) => { event.stopPropagation(); fileInputRef.current?.click(); }}>파일 선택</button>
+            <button className="paste-button" type="button" onClick={(event) => { event.stopPropagation(); pasteFromClipboard(); }}>클립보드 붙여넣기</button>
+          </div>
+          <small>JPG, PNG, WEBP · 파일은 기기 밖으로 전송되지 않아요</small>
+        </div>
 
         <div className={`workspace ${hasImage ? "" : "is-hidden"}`}>
           <div className="canvas-stage">

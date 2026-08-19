@@ -219,6 +219,7 @@ button { color: inherit; }
 }
 
 .dropzone:hover { border-color: #62655f; background-color: white; }
+.dropzone:focus-visible { outline: 3px solid rgba(149, 229, 41, .55); outline-offset: 3px; }
 
 .upload-icon {
   width: 62px;
@@ -234,7 +235,28 @@ button { color: inherit; }
 .upload-icon b { font-size: 29px; line-height: 1; transform: translateY(-2px); }
 .dropzone strong { font-size: 22px; letter-spacing: -.04em; }
 .dropzone > span:not(.upload-icon) { margin-top: 9px; color: #686b65; font-size: 14px; }
-.dropzone small { margin-top: 32px; color: #999a95; font-size: 11px; }
+.dropzone small { margin-top: 19px; color: #999a95; font-size: 11px; }
+
+.dropzone-actions {
+  margin-top: 25px;
+  display: flex;
+  gap: 8px;
+}
+
+.dropzone-actions button {
+  height: 40px;
+  padding: 0 17px;
+  border: 1px solid #cbc9c1;
+  border-radius: 5px;
+  background: white;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 800;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+
+.dropzone-actions button:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(17,18,17,.1); }
+.dropzone-actions .paste-button { border-color: #8dbc3f; background: var(--lime); }
 
 .workspace {
   min-height: 760px;
