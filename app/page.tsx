@@ -568,10 +568,15 @@ export default function Home() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     try {
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-      if (!blob || !navigator.clipboard || typeof ClipboardItem === "undefined") throw new Error("unsupported");
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-      showNotice("이미지를 클립보드에 복사했어요.", "success");
+      if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") throw new Error("unsupported");
+      const pngImage = new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("이미지 변환 실패"));
+        }, "image/png");
+      });
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngImage })]);
+      showNotice("편집된 PNG 이미지 자체를 복사했어요. Ctrl/⌘ + V로 붙여넣으세요.", "success");
     } catch {
       showNotice("이 브라우저에서는 복사가 제한돼요. 저장을 이용해 주세요.", "error");
     }
@@ -767,7 +772,7 @@ export default function Home() {
 
             <div className="export-actions">
               <button className="apply-button" type="button" onClick={() => applyPendingBlur(true)} disabled={!pendingSelection}><span>✓</span> 블러 적용</button>
-              <button className="copy-button" type="button" onClick={copyToClipboard}><span>▣</span> 이미지 복사</button>
+              <button className="copy-button" type="button" onClick={copyToClipboard}><span>▣</span> 이미지 자체 복사</button>
               <button className="save-button" type="button" onClick={download}><span>↓</span> PNG 저장</button>
             </div>
           </aside>
