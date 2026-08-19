@@ -236,18 +236,18 @@ button { color: inherit; }
 .dropzone small { margin-top: 32px; color: #999a95; font-size: 11px; }
 
 .workspace {
-  min-height: 540px;
+  min-height: 620px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 286px;
+  grid-template-columns: minmax(0, 1fr) 310px;
 }
 
 .canvas-stage {
   min-width: 0;
-  padding: 18px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: stretch;
   background:
     linear-gradient(45deg, #20231f 25%, transparent 25%),
     linear-gradient(-45deg, #20231f 25%, transparent 25%),
@@ -259,9 +259,66 @@ button { color: inherit; }
   overflow: hidden;
 }
 
+.stage-toolbar {
+  z-index: 3;
+  width: 100%;
+  min-height: 42px;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mode-switch,
+.zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 7px;
+  background: rgba(17,18,17,.82);
+  box-shadow: 0 5px 20px rgba(0,0,0,.16);
+  backdrop-filter: blur(10px);
+}
+
+.mode-switch button,
+.zoom-controls button {
+  height: 29px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(255,255,255,.68);
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.mode-switch button { padding: 0 10px; }
+.mode-switch button span { margin-right: 5px; color: var(--lime); }
+.mode-switch button.active { background: var(--lime); color: var(--ink); }
+.mode-switch button.active span { color: var(--ink); }
+
+.zoom-controls button { width: 29px; font-size: 16px; }
+.zoom-controls button:disabled { opacity: .28; cursor: default; }
+.zoom-controls output { width: 43px; color: white; text-align: center; font-size: 10px; font-weight: 800; }
+.zoom-controls .fit-button { width: auto; padding: 0 8px; color: var(--lime); font-size: 9px; }
+
+.canvas-viewport {
+  position: relative;
+  width: 100%;
+  min-height: 480px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid rgba(255,255,255,.07);
+}
+
 .canvas-note {
   align-self: center;
-  margin-bottom: 14px;
+  margin-top: 12px;
   padding: 8px 12px 8px 9px;
   border: 1px solid rgba(255,255,255,.12);
   border-radius: 999px;
@@ -278,15 +335,18 @@ button { color: inherit; }
   position: relative;
   display: inline-block;
   max-width: 100%;
-  max-height: 440px;
+  max-height: 450px;
   line-height: 0;
   box-shadow: 0 14px 44px rgba(0,0,0,.28);
+  transform-origin: center center;
+  transition: transform .12s ease-out;
+  will-change: transform;
 }
 
 .canvas-container canvas:first-child {
   display: block;
   max-width: 100%;
-  max-height: 440px;
+  max-height: 450px;
   width: auto;
   height: auto;
   object-fit: contain;
@@ -297,18 +357,19 @@ button { color: inherit; }
   inset: 0;
   width: 100%;
   height: 100%;
-  cursor: crosshair;
   touch-action: none;
   user-select: none;
 }
 
-.selection-layer.is-selecting { cursor: crosshair; }
+.selection-layer.mode-blur { cursor: crosshair; }
+.selection-layer.mode-pan { cursor: grab; }
+.selection-layer.mode-pan.is-interacting { cursor: grabbing; }
 
 .control-panel {
   padding: 22px;
   display: flex;
   flex-direction: column;
-  gap: 23px;
+  gap: 19px;
   border-left: 1px solid var(--line);
   background: #f9f8f4;
 }
@@ -352,6 +413,72 @@ button { color: inherit; }
 
 .range-legend { display: flex; justify-content: space-between; color: #999b96; font-size: 9px; }
 
+.rotation-card {
+  padding: 15px;
+  border: 1px dashed #cbc9c1;
+  background: #f2f1ec;
+  transition: border-color .18s ease, background .18s ease;
+}
+
+.rotation-card.active {
+  border: 1px solid #b9c99e;
+  background: #f6fbe9;
+  box-shadow: inset 3px 0 0 var(--lime-deep);
+}
+
+.rotation-card > p {
+  margin: 13px 0 0;
+  color: #888a85;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.rotation-card input[type="range"] {
+  width: 100%;
+  margin: 15px 0 8px;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.angle-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.angle-buttons button {
+  height: 28px;
+  border: 1px solid #d4d2ca;
+  border-radius: 4px;
+  background: white;
+  cursor: pointer;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.selection-actions {
+  margin-top: 9px;
+  display: grid;
+  grid-template-columns: .7fr 1.3fr;
+  gap: 6px;
+}
+
+.selection-actions button {
+  height: 34px;
+  border: 1px solid #c9c7be;
+  border-radius: 4px;
+  background: white;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.selection-actions button:last-child {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: white;
+}
+
 .tip-card {
   padding: 14px;
   display: flex;
@@ -364,7 +491,7 @@ button { color: inherit; }
 .tip-card span { margin-top: 2px; color: #4d861f; font-size: 9px; font-weight: 900; letter-spacing: .08em; }
 .tip-card p { margin: 0; color: #656762; font-size: 10px; line-height: 1.55; }
 
-.export-actions { margin-top: auto; display: grid; grid-template-columns: 1fr 1.1fr; gap: 8px; }
+.export-actions { margin-top: auto; display: grid; grid-template-columns: .9fr 1.2fr; gap: 8px; }
 .export-actions button { height: 45px; border-radius: 4px; cursor: pointer; font-size: 11px; font-weight: 800; transition: transform .18s ease, box-shadow .18s ease; }
 .export-actions button:hover { transform: translateY(-2px); }
 .copy-button { border: 1px solid #ceccc4; background: white; }
@@ -429,6 +556,7 @@ footer {
   .workspace { grid-template-columns: 1fr; }
   .control-panel { border-left: 0; border-top: 1px solid var(--line); }
   .export-actions { margin-top: 8px; }
+  .canvas-viewport { min-height: 430px; }
   footer { padding-inline: 22px; }
 }
 
@@ -443,7 +571,11 @@ footer {
   .dropzone { width: calc(100% - 28px); min-height: 370px; margin: 14px; padding: 24px; }
   .dropzone strong { font-size: 18px; }
   .canvas-stage { padding: 12px; }
-  .canvas-container, .canvas-container canvas:first-child { max-height: 58vh; }
+  .stage-toolbar { align-items: stretch; flex-direction: column; }
+  .mode-switch, .zoom-controls { justify-content: center; }
+  .mode-switch button { flex: 1; }
+  .canvas-viewport { min-height: 360px; }
+  .canvas-container, .canvas-container canvas:first-child { max-height: 54vh; }
   footer { flex-direction: column; gap: 7px; padding: 16px 14px 36px; }
   .toast { left: 16px; right: 16px; bottom: 16px; }
 }

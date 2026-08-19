@@ -4,6 +4,7 @@ import {
   ChangeEvent,
   DragEvent,
   PointerEvent as ReactPointerEvent,
+  WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
   useRef,
@@ -11,17 +12,27 @@ import {
 } from "react";
 
 type Point = { x: number; y: number };
-type Selection = { x: number; y: number; width: number; height: number };
+type Selection = { x: number; y: number; width: number; height: number; angle: number };
 type Notice = { message: string; tone: "success" | "error" } | null;
+type EditMode = "blur" | "pan";
+type Interaction =
+  | { type: "draw"; start: Point }
+  | { type: "move"; start: Point; origin: Selection }
+  | { type: "resize"; origin: Selection }
+  | { type: "rotate"; center: Point; startAngle: number; initialAngle: number }
+  | { type: "pan"; start: Point; origin: Point };
 
 const MAX_IMAGE_EDGE = 3200;
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3;
 
-function clampSelection(start: Point, end: Point): Selection {
+function createSelection(start: Point, end: Point): Selection {
   return {
     x: Math.min(start.x, end.x),
     y: Math.min(start.y, end.y),
     width: Math.abs(end.x - start.x),
     height: Math.abs(end.y - start.y),
+    angle: 0,
   };
 }
 
@@ -30,12 +41,39 @@ function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function selectionCenter(selection: Selection): Point {
+  return { x: selection.x + selection.width / 2, y: selection.y + selection.height / 2 };
+}
+
+function toLocal(point: Point, selection: Selection): Point {
+  const center = selectionCenter(selection);
+  const radians = (-selection.angle * Math.PI) / 180;
+  const dx = point.x - center.x;
+  const dy = point.y - center.y;
+  return {
+    x: dx * Math.cos(radians) - dy * Math.sin(radians),
+    y: dx * Math.sin(radians) + dy * Math.cos(radians),
+  };
+}
+
+function normalizeAngle(angle: number) {
+  let normalized = angle % 360;
+  if (normalized > 180) normalized -= 360;
+  if (normalized < -180) normalized += 360;
+  return Math.round(normalized);
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const sourceRef = useRef<HTMLCanvasElement | null>(null);
-  const dragStartRef = useRef<Point | null>(null);
+  const pendingRef = useRef<Selection | null>(null);
+  const interactionRef = useRef<Interaction | null>(null);
   const undoRef = useRef<ImageData[]>([]);
   const redoRef = useRef<ImageData[]>([]);
   const dragDepthRef = useRef(0);
@@ -43,8 +81,12 @@ export default function Home() {
 
   const [hasImage, setHasImage] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [isSelecting, setIsSelecting] = useState(false);
+  const [isInteracting, setIsInteracting] = useState(false);
+  const [editMode, setEditMode] = useState<EditMode>("blur");
   const [blurAmount, setBlurAmount] = useState(18);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
+  const [pendingSelection, setPendingSelectionState] = useState<Selection | null>(null);
   const [fileName, setFileName] = useState("");
   const [fileSize, setFileSize] = useState("");
   const [dimensions, setDimensions] = useState("");
@@ -57,36 +99,116 @@ export default function Home() {
     noticeTimerRef.current = setTimeout(() => setNotice(null), 2600);
   }, []);
 
-  const clearOverlay = useCallback(() => {
-    const overlay = overlayRef.current;
-    const context = overlay?.getContext("2d");
-    if (overlay && context) context.clearRect(0, 0, overlay.width, overlay.height);
-  }, []);
-
-  const drawSelection = useCallback((selection: Selection) => {
-    const overlay = overlayRef.current;
-    const context = overlay?.getContext("2d");
-    if (!overlay || !context) return;
-
-    context.clearRect(0, 0, overlay.width, overlay.height);
-    context.save();
-    context.fillStyle = "rgba(185, 255, 79, 0.14)";
-    context.strokeStyle = "#b9ff4f";
-    context.lineWidth = Math.max(2, overlay.width / 900);
-    context.setLineDash([Math.max(7, overlay.width / 140), Math.max(5, overlay.width / 200)]);
-    context.fillRect(selection.x, selection.y, selection.width, selection.height);
-    context.strokeRect(selection.x, selection.y, selection.width, selection.height);
-    context.restore();
-  }, []);
-
   const canvasPoint = useCallback((event: ReactPointerEvent<HTMLCanvasElement>): Point => {
     const overlay = overlayRef.current;
     if (!overlay) return { x: 0, y: 0 };
     const bounds = overlay.getBoundingClientRect();
     return {
-      x: Math.max(0, Math.min(overlay.width, (event.clientX - bounds.left) * (overlay.width / bounds.width))),
-      y: Math.max(0, Math.min(overlay.height, (event.clientY - bounds.top) * (overlay.height / bounds.height))),
+      x: clamp((event.clientX - bounds.left) * (overlay.width / bounds.width), 0, overlay.width),
+      y: clamp((event.clientY - bounds.top) * (overlay.height / bounds.height), 0, overlay.height),
     };
+  }, []);
+
+  const overlayUnit = useCallback(() => {
+    const overlay = overlayRef.current;
+    if (!overlay) return 1;
+    const width = overlay.getBoundingClientRect().width;
+    return width > 0 ? overlay.width / width : 1;
+  }, []);
+
+  const renderOverlay = useCallback(
+    (selection: Selection | null, previewBlur = true) => {
+      const overlay = overlayRef.current;
+      const canvas = canvasRef.current;
+      const context = overlay?.getContext("2d");
+      if (!overlay || !canvas || !context) return;
+
+      context.clearRect(0, 0, overlay.width, overlay.height);
+      if (!selection || selection.width < 1 || selection.height < 1) return;
+
+      const center = selectionCenter(selection);
+      const radians = (selection.angle * Math.PI) / 180;
+      const unit = overlayUnit();
+
+      if (previewBlur) {
+        context.save();
+        context.translate(center.x, center.y);
+        context.rotate(radians);
+        context.beginPath();
+        context.rect(-selection.width / 2, -selection.height / 2, selection.width, selection.height);
+        context.clip();
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.filter = `blur(${blurAmount}px)`;
+        context.drawImage(canvas, 0, 0);
+        context.restore();
+      } else {
+        context.save();
+        context.translate(center.x, center.y);
+        context.rotate(radians);
+        context.fillStyle = "rgba(185, 255, 79, 0.14)";
+        context.fillRect(-selection.width / 2, -selection.height / 2, selection.width, selection.height);
+        context.restore();
+      }
+
+      context.save();
+      context.translate(center.x, center.y);
+      context.rotate(radians);
+      context.strokeStyle = "#b9ff4f";
+      context.lineWidth = Math.max(2 * unit, 2);
+      context.setLineDash(previewBlur ? [] : [8 * unit, 5 * unit]);
+      context.strokeRect(-selection.width / 2, -selection.height / 2, selection.width, selection.height);
+
+      if (previewBlur) {
+        const handle = 6 * unit;
+        const rotationGap = 29 * unit;
+        const corners = [
+          [-selection.width / 2, -selection.height / 2],
+          [selection.width / 2, -selection.height / 2],
+          [selection.width / 2, selection.height / 2],
+          [-selection.width / 2, selection.height / 2],
+        ];
+        context.setLineDash([]);
+        context.fillStyle = "#b9ff4f";
+        context.strokeStyle = "#111211";
+        context.lineWidth = 1.5 * unit;
+        for (const [x, y] of corners) {
+          context.fillRect(x - handle, y - handle, handle * 2, handle * 2);
+          context.strokeRect(x - handle, y - handle, handle * 2, handle * 2);
+        }
+        context.beginPath();
+        context.moveTo(0, -selection.height / 2);
+        context.lineTo(0, -selection.height / 2 - rotationGap);
+        context.strokeStyle = "#b9ff4f";
+        context.lineWidth = 2 * unit;
+        context.stroke();
+        context.beginPath();
+        context.arc(0, -selection.height / 2 - rotationGap, 7 * unit, 0, Math.PI * 2);
+        context.fillStyle = "#b9ff4f";
+        context.fill();
+        context.strokeStyle = "#111211";
+        context.stroke();
+      }
+      context.restore();
+    },
+    [blurAmount, overlayUnit],
+  );
+
+  const setPendingSelection = useCallback(
+    (selection: Selection | null) => {
+      pendingRef.current = selection;
+      setPendingSelectionState(selection);
+      renderOverlay(selection, true);
+    },
+    [renderOverlay],
+  );
+
+  const cancelSelection = useCallback(() => {
+    pendingRef.current = null;
+    interactionRef.current = null;
+    setPendingSelectionState(null);
+    setIsInteracting(false);
+    const overlay = overlayRef.current;
+    overlay?.getContext("2d")?.clearRect(0, 0, overlay.width, overlay.height);
   }, []);
 
   const loadFile = useCallback(
@@ -127,8 +249,11 @@ export default function Home() {
         setFileName(file.name);
         setFileSize(formatSize(file.size));
         setDimensions(`${image.naturalWidth.toLocaleString()} × ${image.naturalHeight.toLocaleString()}`);
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        setEditMode("blur");
         setHasImage(true);
-        clearOverlay();
+        cancelSelection();
         URL.revokeObjectURL(objectUrl);
       };
       image.onerror = () => {
@@ -137,7 +262,7 @@ export default function Home() {
       };
       image.src = objectUrl;
     },
-    [clearOverlay, showNotice],
+    [cancelSelection, showNotice],
   );
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -154,11 +279,12 @@ export default function Home() {
     if (file) loadFile(file);
   };
 
-  const applyBlur = useCallback(
-    (selection: Selection) => {
+  const applyPendingBlur = useCallback(
+    (announce = true) => {
+      const selection = pendingRef.current;
       const canvas = canvasRef.current;
       const context = canvas?.getContext("2d", { willReadFrequently: true });
-      if (!canvas || !context || selection.width < 4 || selection.height < 4) return;
+      if (!canvas || !context || !selection || selection.width < 4 || selection.height < 4) return false;
 
       undoRef.current.push(context.getImageData(0, 0, canvas.width, canvas.height));
       if (undoRef.current.length > 20) undoRef.current.shift();
@@ -169,43 +295,189 @@ export default function Home() {
       snapshot.height = canvas.height;
       snapshot.getContext("2d")?.drawImage(canvas, 0, 0);
 
+      const center = selectionCenter(selection);
       context.save();
+      context.translate(center.x, center.y);
+      context.rotate((selection.angle * Math.PI) / 180);
       context.beginPath();
-      context.rect(selection.x, selection.y, selection.width, selection.height);
+      context.rect(-selection.width / 2, -selection.height / 2, selection.width, selection.height);
       context.clip();
+      context.setTransform(1, 0, 0, 1, 0, 0);
       context.filter = `blur(${blurAmount}px)`;
       context.drawImage(snapshot, 0, 0);
       context.restore();
+
+      cancelSelection();
       setHistoryVersion((version) => version + 1);
+      if (announce) showNotice("회전된 영역에 블러를 적용했어요.", "success");
+      return true;
     },
-    [blurAmount],
+    [blurAmount, cancelSelection, showNotice],
+  );
+
+  const hitTest = useCallback(
+    (point: Point, selection: Selection) => {
+      const local = toLocal(point, selection);
+      const unit = overlayUnit();
+      const radius = 15 * unit;
+      const rotationY = -selection.height / 2 - 29 * unit;
+      if (Math.hypot(local.x, local.y - rotationY) <= radius) return "rotate" as const;
+
+      const corners = [
+        { x: -selection.width / 2, y: -selection.height / 2 },
+        { x: selection.width / 2, y: -selection.height / 2 },
+        { x: selection.width / 2, y: selection.height / 2 },
+        { x: -selection.width / 2, y: selection.height / 2 },
+      ];
+      if (corners.some((corner) => Math.hypot(local.x - corner.x, local.y - corner.y) <= radius)) return "resize" as const;
+      if (Math.abs(local.x) <= selection.width / 2 && Math.abs(local.y) <= selection.height / 2) return "move" as const;
+      return "outside" as const;
+    },
+    [overlayUnit],
   );
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!hasImage || event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
+    setIsInteracting(true);
+
+    if (editMode === "pan") {
+      interactionRef.current = {
+        type: "pan",
+        start: { x: event.clientX, y: event.clientY },
+        origin: pan,
+      };
+      return;
+    }
+
     const point = canvasPoint(event);
-    dragStartRef.current = point;
-    setIsSelecting(true);
-    drawSelection({ x: point.x, y: point.y, width: 0, height: 0 });
+    const selection = pendingRef.current;
+    if (selection) {
+      const hit = hitTest(point, selection);
+      if (hit === "rotate") {
+        const center = selectionCenter(selection);
+        interactionRef.current = {
+          type: "rotate",
+          center,
+          startAngle: Math.atan2(point.y - center.y, point.x - center.x),
+          initialAngle: selection.angle,
+        };
+        return;
+      }
+      if (hit === "resize") {
+        interactionRef.current = { type: "resize", origin: { ...selection } };
+        return;
+      }
+      if (hit === "move") {
+        interactionRef.current = { type: "move", start: point, origin: { ...selection } };
+        return;
+      }
+    }
+
+    pendingRef.current = null;
+    setPendingSelectionState(null);
+    interactionRef.current = { type: "draw", start: point };
+    renderOverlay({ x: point.x, y: point.y, width: 0, height: 0, angle: 0 }, false);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!dragStartRef.current || !isSelecting) return;
-    drawSelection(clampSelection(dragStartRef.current, canvasPoint(event)));
+    const interaction = interactionRef.current;
+    if (!interaction) return;
+
+    if (interaction.type === "pan") {
+      setPan({
+        x: interaction.origin.x + event.clientX - interaction.start.x,
+        y: interaction.origin.y + event.clientY - interaction.start.y,
+      });
+      return;
+    }
+
+    const point = canvasPoint(event);
+    if (interaction.type === "draw") {
+      renderOverlay(createSelection(interaction.start, point), false);
+      return;
+    }
+
+    if (interaction.type === "move") {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const dx = point.x - interaction.start.x;
+      const dy = point.y - interaction.start.y;
+      const center = selectionCenter(interaction.origin);
+      const nextCenter = {
+        x: clamp(center.x + dx, 0, canvas.width),
+        y: clamp(center.y + dy, 0, canvas.height),
+      };
+      setPendingSelection({
+        ...interaction.origin,
+        x: nextCenter.x - interaction.origin.width / 2,
+        y: nextCenter.y - interaction.origin.height / 2,
+      });
+      return;
+    }
+
+    if (interaction.type === "resize") {
+      const center = selectionCenter(interaction.origin);
+      const local = toLocal(point, interaction.origin);
+      const unit = overlayUnit();
+      const width = Math.max(24 * unit, Math.abs(local.x) * 2);
+      const height = Math.max(24 * unit, Math.abs(local.y) * 2);
+      setPendingSelection({
+        ...interaction.origin,
+        x: center.x - width / 2,
+        y: center.y - height / 2,
+        width,
+        height,
+      });
+      return;
+    }
+
+    const pointerAngle = Math.atan2(point.y - interaction.center.y, point.x - interaction.center.x);
+    const angleDelta = ((pointerAngle - interaction.startAngle) * 180) / Math.PI;
+    const selection = pendingRef.current;
+    if (selection) setPendingSelection({ ...selection, angle: normalizeAngle(interaction.initialAngle + angleDelta) });
   };
 
-  const finishSelection = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    const start = dragStartRef.current;
-    if (!start) return;
-    const selection = clampSelection(start, canvasPoint(event));
-    dragStartRef.current = null;
-    setIsSelecting(false);
-    clearOverlay();
-    applyBlur(selection);
+  const finishInteraction = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const interaction = interactionRef.current;
+    if (!interaction) return;
+
+    if (interaction.type === "draw") {
+      const selection = createSelection(interaction.start, canvasPoint(event));
+      const minimum = 12 * overlayUnit();
+      if (selection.width >= minimum && selection.height >= minimum) setPendingSelection(selection);
+      else cancelSelection();
+    }
+
+    interactionRef.current = null;
+    setIsInteracting(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+
+  const updateSelectionAngle = useCallback(
+    (angle: number) => {
+      const selection = pendingRef.current;
+      if (selection) setPendingSelection({ ...selection, angle: normalizeAngle(angle) });
+    },
+    [setPendingSelection],
+  );
+
+  const updateZoom = useCallback((nextZoom: number) => {
+    setZoom(clamp(Math.round(nextZoom * 10) / 10, MIN_ZOOM, MAX_ZOOM));
+  }, []);
+
+  const resetView = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    updateZoom(zoom + (event.deltaY < 0 ? 0.1 : -0.1));
   };
 
   const undo = useCallback(() => {
+    cancelSelection();
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d", { willReadFrequently: true });
     const previous = undoRef.current.pop();
@@ -213,9 +485,10 @@ export default function Home() {
     redoRef.current.push(context.getImageData(0, 0, canvas.width, canvas.height));
     context.putImageData(previous, 0, 0);
     setHistoryVersion((version) => version + 1);
-  }, []);
+  }, [cancelSelection]);
 
   const redo = useCallback(() => {
+    cancelSelection();
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d", { willReadFrequently: true });
     const next = redoRef.current.pop();
@@ -223,7 +496,7 @@ export default function Home() {
     undoRef.current.push(context.getImageData(0, 0, canvas.width, canvas.height));
     context.putImageData(next, 0, 0);
     setHistoryVersion((version) => version + 1);
-  }, []);
+  }, [cancelSelection]);
 
   const reset = useCallback(() => {
     const canvas = canvasRef.current;
@@ -234,11 +507,14 @@ export default function Home() {
     context.drawImage(source, 0, 0);
     undoRef.current = [];
     redoRef.current = [];
+    cancelSelection();
+    resetView();
     setHistoryVersion((version) => version + 1);
-    showNotice("원본으로 되돌렸어요.", "success");
-  }, [showNotice]);
+    showNotice("원본과 기본 화면으로 되돌렸어요.", "success");
+  }, [cancelSelection, resetView, showNotice]);
 
   const download = useCallback(() => {
+    if (pendingRef.current) applyPendingBlur(false);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const link = document.createElement("a");
@@ -246,10 +522,11 @@ export default function Home() {
     link.download = `${baseName}-blurred.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
-    showNotice("PNG 파일로 저장했어요.", "success");
-  }, [fileName, showNotice]);
+    showNotice("회전 블러를 적용해 PNG로 저장했어요.", "success");
+  }, [applyPendingBlur, fileName, showNotice]);
 
   const copyToClipboard = useCallback(async () => {
+    if (pendingRef.current) applyPendingBlur(false);
     const canvas = canvasRef.current;
     if (!canvas) return;
     try {
@@ -260,10 +537,18 @@ export default function Home() {
     } catch {
       showNotice("이 브라우저에서는 복사가 제한돼요. 저장을 이용해 주세요.", "error");
     }
-  }, [showNotice]);
+  }, [applyPendingBlur, showNotice]);
+
+  useEffect(() => {
+    if (pendingSelection) renderOverlay(pendingSelection, true);
+  }, [blurAmount, pendingSelection, renderOverlay, zoom]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && pendingRef.current) {
+        event.preventDefault();
+        cancelSelection();
+      }
       if (!(event.ctrlKey || event.metaKey)) return;
       if (event.key.toLowerCase() === "z") {
         event.preventDefault();
@@ -274,10 +559,18 @@ export default function Home() {
         event.preventDefault();
         download();
       }
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        updateZoom(zoom + 0.1);
+      }
+      if (event.key === "-") {
+        event.preventDefault();
+        updateZoom(zoom - 0.1);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [download, hasImage, redo, undo]);
+  }, [cancelSelection, download, hasImage, redo, undo, updateZoom, zoom]);
 
   useEffect(() => () => {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -307,20 +600,17 @@ export default function Home() {
           <span className="brand-mark" aria-hidden="true"><i /><i /></span>
           <span>가림</span>
         </a>
-        <div className="topbar-note">
-          <span className="status-dot" />
-          100% 브라우저 처리 · 업로드 없음
-        </div>
+        <div className="topbar-note"><span className="status-dot" />100% 브라우저 처리 · 업로드 없음</div>
       </header>
 
       <section className="intro" id="top">
         <div>
           <p className="eyebrow">PRIVATE IMAGE REDACTOR</p>
-          <h1>가릴 곳만 쓱,<br /><em>흔적 없이.</em></h1>
+          <h1>확대하고, 기울여<br /><em>빈틈 없이.</em></h1>
         </div>
         <p className="intro-copy">
-          이미지에서 숨기고 싶은 부분을 드래그하세요.<br />
-          선택한 영역만 즉시 블러 처리됩니다.
+          사진을 크게 보며 정교하게 선택하세요.<br />
+          블러 영역을 회전한 뒤 그대로 저장할 수 있어요.
         </p>
       </section>
 
@@ -338,68 +628,100 @@ export default function Home() {
         </div>
 
         <button
-            className={`dropzone ${hasImage ? "is-hidden" : ""}`}
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            aria-label="이미지 선택"
-          >
-            <span className="upload-icon" aria-hidden="true"><b>↑</b></span>
-            <strong>이미지를 여기로 끌어오세요</strong>
-            <span>또는 클릭해서 파일 선택</span>
-            <small>JPG, PNG, WEBP · 최대 3,200px로 안전하게 처리</small>
+          className={`dropzone ${hasImage ? "is-hidden" : ""}`}
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          aria-label="이미지 선택"
+        >
+          <span className="upload-icon" aria-hidden="true"><b>↑</b></span>
+          <strong>이미지를 여기로 끌어오세요</strong>
+          <span>또는 클릭해서 파일 선택</span>
+          <small>JPG, PNG, WEBP · 최대 3,200px로 안전하게 처리</small>
         </button>
+
         <div className={`workspace ${hasImage ? "" : "is-hidden"}`}>
-            <div className="canvas-stage">
-              <div className="canvas-note"><span>+</span> 드래그해서 블러 영역 선택</div>
-              <div className="canvas-container">
-                <canvas ref={canvasRef} aria-label="편집 중인 이미지" />
-                <canvas
-                  ref={overlayRef}
-                  className={`selection-layer ${isSelecting ? "is-selecting" : ""}`}
-                  onPointerDown={handlePointerDown}
-                  onPointerMove={handlePointerMove}
-                  onPointerUp={finishSelection}
-                  onPointerCancel={(event) => {
-                    dragStartRef.current = null;
-                    setIsSelecting(false);
-                    clearOverlay();
-                    event.currentTarget.releasePointerCapture?.(event.pointerId);
-                  }}
-                  aria-label="블러 영역 선택 레이어"
-                />
+          <div className="canvas-stage">
+            <div className="stage-toolbar">
+              <div className="mode-switch" aria-label="편집 도구">
+                <button className={editMode === "blur" ? "active" : ""} type="button" onClick={() => setEditMode("blur")}><span>□</span> 블러 선택</button>
+                <button className={editMode === "pan" ? "active" : ""} type="button" onClick={() => setEditMode("pan")}><span>✥</span> 사진 이동</button>
+              </div>
+              <div className="zoom-controls" aria-label="사진 확대 축소">
+                <button type="button" onClick={() => updateZoom(zoom - 0.1)} disabled={zoom <= MIN_ZOOM} aria-label="축소">−</button>
+                <output>{Math.round(zoom * 100)}%</output>
+                <button type="button" onClick={() => updateZoom(zoom + 0.1)} disabled={zoom >= MAX_ZOOM} aria-label="확대">+</button>
+                <button className="fit-button" type="button" onClick={resetView}>맞춤</button>
               </div>
             </div>
 
-            <aside className="control-panel">
-              <div className="file-card">
-                <span className="file-thumb">IMG</span>
-                <div><strong title={fileName}>{fileName}</strong><small>{dimensions} · {fileSize}</small></div>
-                <button type="button" onClick={() => fileInputRef.current?.click()} aria-label="다른 이미지 열기">···</button>
-              </div>
-
-              <div className="control-group">
-                <div className="control-label"><label htmlFor="blur-range">블러 강도</label><output>{blurAmount}px</output></div>
-                <input
-                  id="blur-range"
-                  type="range"
-                  min="6"
-                  max="36"
-                  value={blurAmount}
-                  onChange={(event) => setBlurAmount(Number(event.target.value))}
+            <div className="canvas-viewport" onWheel={handleWheel}>
+              <div
+                className="canvas-container"
+                style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+              >
+                <canvas ref={canvasRef} aria-label="편집 중인 이미지" />
+                <canvas
+                  ref={overlayRef}
+                  className={`selection-layer mode-${editMode} ${isInteracting ? "is-interacting" : ""}`}
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={finishInteraction}
+                  onPointerCancel={(event) => {
+                    interactionRef.current = null;
+                    setIsInteracting(false);
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+                    renderOverlay(pendingRef.current, true);
+                  }}
+                  aria-label={editMode === "blur" ? "블러 영역 선택 및 회전 레이어" : "확대한 사진 이동 레이어"}
                 />
-                <div className="range-legend"><span>은은하게</span><span>강하게</span></div>
               </div>
+            </div>
+            <div className="canvas-note"><span>{editMode === "blur" ? "+" : "✥"}</span>{editMode === "blur" ? "영역을 드래그한 뒤 손잡이로 회전하세요" : "사진을 드래그해 원하는 위치로 이동하세요"}</div>
+          </div>
 
-              <div className="tip-card">
-                <span>TIP</span>
-                <p>여러 곳을 가리려면 영역을 하나씩 이어서 드래그하세요.</p>
-              </div>
+          <aside className="control-panel">
+            <div className="file-card">
+              <span className="file-thumb">IMG</span>
+              <div><strong title={fileName}>{fileName}</strong><small>{dimensions} · {fileSize}</small></div>
+              <button type="button" onClick={() => fileInputRef.current?.click()} aria-label="다른 이미지 열기">···</button>
+            </div>
 
-              <div className="export-actions">
-                <button className="copy-button" type="button" onClick={copyToClipboard}><span>▣</span> 복사하기</button>
-                <button className="save-button" type="button" onClick={download}><span>↓</span> PNG 저장</button>
-              </div>
-            </aside>
+            <div className="control-group">
+              <div className="control-label"><label htmlFor="blur-range">블러 강도</label><output>{blurAmount}px</output></div>
+              <input id="blur-range" type="range" min="6" max="36" value={blurAmount} onChange={(event) => setBlurAmount(Number(event.target.value))} />
+              <div className="range-legend"><span>은은하게</span><span>강하게</span></div>
+            </div>
+
+            <div className={`rotation-card ${pendingSelection ? "active" : ""}`}>
+              <div className="control-label"><label htmlFor="rotation-range">영역 회전</label><output>{pendingSelection?.angle ?? 0}°</output></div>
+              {pendingSelection ? (
+                <>
+                  <input id="rotation-range" type="range" min="-180" max="180" value={pendingSelection.angle} onChange={(event) => updateSelectionAngle(Number(event.target.value))} />
+                  <div className="angle-buttons">
+                    <button type="button" onClick={() => updateSelectionAngle(pendingSelection.angle - 15)}>−15°</button>
+                    <button type="button" onClick={() => updateSelectionAngle(0)}>0°</button>
+                    <button type="button" onClick={() => updateSelectionAngle(pendingSelection.angle + 15)}>+15°</button>
+                  </div>
+                  <div className="selection-actions">
+                    <button type="button" onClick={cancelSelection}>취소</button>
+                    <button type="button" onClick={() => applyPendingBlur(true)}>블러 적용</button>
+                  </div>
+                </>
+              ) : (
+                <p>영역을 드래그하면 회전과 크기를 조절할 수 있어요.</p>
+              )}
+            </div>
+
+            <div className="tip-card">
+              <span>TIP</span>
+              <p>마우스 휠로 확대하고, ‘사진 이동’ 도구로 확대된 화면을 옮기세요.</p>
+            </div>
+
+            <div className="export-actions">
+              <button className="copy-button" type="button" onClick={copyToClipboard}><span>▣</span> 복사하기</button>
+              <button className="save-button" type="button" onClick={download}><span>↓</span> 적용 후 저장</button>
+            </div>
+          </aside>
         </div>
       </section>
 
@@ -407,7 +729,7 @@ export default function Home() {
 
       <footer>
         <span>이미지는 기기 밖으로 나가지 않습니다.</span>
-        <span>Ctrl/⌘ + Z 실행 취소 · Ctrl/⌘ + S 저장</span>
+        <span>마우스 휠 확대 · Esc 선택 취소 · Ctrl/⌘ + S 저장</span>
       </footer>
 
       {isDraggingFile && <div className="drop-curtain"><strong>여기에 놓아주세요</strong><span>이미지를 바로 열게요</span></div>}
