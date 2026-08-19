@@ -309,7 +309,7 @@ export default function Home() {
 
       cancelSelection();
       setHistoryVersion((version) => version + 1);
-      if (announce) showNotice("회전된 영역에 블러를 적용했어요.", "success");
+      if (announce) showNotice("선택한 영역에 블러를 적용했어요.", "success");
       return true;
     },
     [blurAmount, cancelSelection, showNotice],
@@ -370,6 +370,12 @@ export default function Home() {
       }
       if (hit === "move") {
         interactionRef.current = { type: "move", start: point, origin: { ...selection } };
+        return;
+      }
+      if (hit === "outside") {
+        applyPendingBlur(true);
+        setIsInteracting(false);
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
         return;
       }
     }
@@ -514,7 +520,10 @@ export default function Home() {
   }, [cancelSelection, resetView, showNotice]);
 
   const download = useCallback(() => {
-    if (pendingRef.current) applyPendingBlur(false);
+    if (pendingRef.current) {
+      showNotice("먼저 ‘블러 적용’을 눌러 편집을 확정해 주세요.", "error");
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     const link = document.createElement("a");
@@ -522,11 +531,14 @@ export default function Home() {
     link.download = `${baseName}-blurred.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
-    showNotice("회전 블러를 적용해 PNG로 저장했어요.", "success");
-  }, [applyPendingBlur, fileName, showNotice]);
+    showNotice("적용된 이미지를 PNG로 저장했어요.", "success");
+  }, [fileName, showNotice]);
 
   const copyToClipboard = useCallback(async () => {
-    if (pendingRef.current) applyPendingBlur(false);
+    if (pendingRef.current) {
+      showNotice("먼저 ‘블러 적용’을 눌러 편집을 확정해 주세요.", "error");
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     try {
@@ -537,7 +549,7 @@ export default function Home() {
     } catch {
       showNotice("이 브라우저에서는 복사가 제한돼요. 저장을 이용해 주세요.", "error");
     }
-  }, [applyPendingBlur, showNotice]);
+  }, [showNotice]);
 
   useEffect(() => {
     if (pendingSelection) renderOverlay(pendingSelection, true);
@@ -702,10 +714,7 @@ export default function Home() {
                     <button type="button" onClick={() => updateSelectionAngle(0)}>0°</button>
                     <button type="button" onClick={() => updateSelectionAngle(pendingSelection.angle + 15)}>+15°</button>
                   </div>
-                  <div className="selection-actions">
-                    <button type="button" onClick={cancelSelection}>취소</button>
-                    <button type="button" onClick={() => applyPendingBlur(true)}>블러 적용</button>
-                  </div>
+                  <button className="cancel-selection-button" type="button" onClick={cancelSelection}>선택 취소 (Esc)</button>
                 </>
               ) : (
                 <p>영역을 드래그하면 회전과 크기를 조절할 수 있어요.</p>
@@ -718,8 +727,9 @@ export default function Home() {
             </div>
 
             <div className="export-actions">
-              <button className="copy-button" type="button" onClick={copyToClipboard}><span>▣</span> 복사하기</button>
-              <button className="save-button" type="button" onClick={download}><span>↓</span> 적용 후 저장</button>
+              <button className="apply-button" type="button" onClick={() => applyPendingBlur(true)} disabled={!pendingSelection}><span>✓</span> 블러 적용</button>
+              <button className="copy-button" type="button" onClick={copyToClipboard}><span>▣</span> 이미지 복사</button>
+              <button className="save-button" type="button" onClick={download}><span>↓</span> PNG 저장</button>
             </div>
           </aside>
         </div>
