@@ -468,6 +468,32 @@ export default function Home() {
     [setPendingSelection],
   );
 
+  const nudgeActiveTarget = useCallback(
+    (dx: number, dy: number) => {
+      if (editMode === "pan") {
+        setPan((current) => ({ x: current.x + dx, y: current.y + dy }));
+        return true;
+      }
+
+      const selection = pendingRef.current;
+      const canvas = canvasRef.current;
+      if (!selection || !canvas) return false;
+      const center = selectionCenter(selection);
+      const unit = overlayUnit();
+      const nextCenter = {
+        x: clamp(center.x + dx * unit, 0, canvas.width),
+        y: clamp(center.y + dy * unit, 0, canvas.height),
+      };
+      setPendingSelection({
+        ...selection,
+        x: nextCenter.x - selection.width / 2,
+        y: nextCenter.y - selection.height / 2,
+      });
+      return true;
+    },
+    [editMode, overlayUnit, setPendingSelection],
+  );
+
   const updateZoom = useCallback((nextZoom: number) => {
     setZoom(clamp(Math.round(nextZoom * 10) / 10, MIN_ZOOM, MAX_ZOOM));
   }, []);
@@ -557,6 +583,19 @@ export default function Home() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      const isFormControl = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+      const arrowDelta: Record<string, Point> = {
+        ArrowUp: { x: 0, y: -1 },
+        ArrowDown: { x: 0, y: 1 },
+        ArrowLeft: { x: -1, y: 0 },
+        ArrowRight: { x: 1, y: 0 },
+      };
+      const direction = arrowDelta[event.key];
+      if (hasImage && direction && !isFormControl) {
+        const amount = event.shiftKey ? 20 : 2;
+        if (nudgeActiveTarget(direction.x * amount, direction.y * amount)) event.preventDefault();
+      }
       if (event.key === "Escape" && pendingRef.current) {
         event.preventDefault();
         cancelSelection();
@@ -582,7 +621,7 @@ export default function Home() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cancelSelection, download, hasImage, redo, undo, updateZoom, zoom]);
+  }, [cancelSelection, download, hasImage, nudgeActiveTarget, redo, undo, updateZoom, zoom]);
 
   useEffect(() => () => {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -688,7 +727,7 @@ export default function Home() {
                 />
               </div>
             </div>
-            <div className="canvas-note"><span>{editMode === "blur" ? "+" : "✥"}</span>{editMode === "blur" ? "영역을 드래그한 뒤 손잡이로 회전하세요" : "사진을 드래그해 원하는 위치로 이동하세요"}</div>
+            <div className="canvas-note"><span>{editMode === "blur" ? "⌨" : "✥"}</span>{editMode === "blur" ? "방향키로 사각형 미세 조정 · Shift를 누르면 크게 이동" : "사진을 드래그하거나 방향키로 위아래·좌우 이동"}</div>
           </div>
 
           <aside className="control-panel">
@@ -723,7 +762,7 @@ export default function Home() {
 
             <div className="tip-card">
               <span>TIP</span>
-              <p>마우스 휠로 확대하고, ‘사진 이동’ 도구로 확대된 화면을 옮기세요.</p>
+              <p>‘블러 선택’에서는 사각형이, ‘사진 이동’에서는 이미지가 방향키를 따라 움직여요.</p>
             </div>
 
             <div className="export-actions">
@@ -739,7 +778,7 @@ export default function Home() {
 
       <footer>
         <span>이미지는 기기 밖으로 나가지 않습니다.</span>
-        <span>마우스 휠 확대 · Esc 선택 취소 · Ctrl/⌘ + S 저장</span>
+        <span>방향키 위치 조절 · Shift + 방향키 빠른 이동 · Ctrl/⌘ + S 저장</span>
       </footer>
 
       {isDraggingFile && <div className="drop-curtain"><strong>여기에 놓아주세요</strong><span>이미지를 바로 열게요</span></div>}
