@@ -14,10 +14,16 @@ type Point = { x: number; y: number };
 type Selection = { x: number; y: number; width: number; height: number; angle: number };
 type Notice = { message: string; tone: "success" | "error" } | null;
 type EditMode = "blur" | "pan";
+type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+type HitTarget =
+  | { type: "rotate" }
+  | { type: "resize"; handle: ResizeHandle }
+  | { type: "move" }
+  | { type: "outside" };
 type Interaction =
   | { type: "draw"; start: Point }
   | { type: "move"; start: Point; origin: Selection }
-  | { type: "resize"; origin: Selection }
+  | { type: "resize"; origin: Selection; handle: ResizeHandle }
   | { type: "rotate"; center: Point; startAngle: number; initialAngle: number }
   | { type: "pan"; start: Point; origin: Point };
 
@@ -161,17 +167,21 @@ export default function Home() {
       if (previewBlur) {
         const handle = 6 * unit;
         const rotationGap = 29 * unit;
-        const corners = [
+        const handles = [
           [-selection.width / 2, -selection.height / 2],
+          [0, -selection.height / 2],
           [selection.width / 2, -selection.height / 2],
+          [selection.width / 2, 0],
           [selection.width / 2, selection.height / 2],
+          [0, selection.height / 2],
           [-selection.width / 2, selection.height / 2],
+          [-selection.width / 2, 0],
         ];
         context.setLineDash([]);
         context.fillStyle = "#ff3db8";
         context.strokeStyle = "#111211";
         context.lineWidth = 1.5 * unit;
-        for (const [x, y] of corners) {
+        for (const [x, y] of handles) {
           context.fillRect(x - handle, y - handle, handle * 2, handle * 2);
           context.strokeRect(x - handle, y - handle, handle * 2, handle * 2);
         }
@@ -344,22 +354,27 @@ export default function Home() {
   );
 
   const hitTest = useCallback(
-    (point: Point, selection: Selection) => {
+    (point: Point, selection: Selection): HitTarget => {
       const local = toLocal(point, selection);
       const unit = overlayUnit();
       const radius = 15 * unit;
       const rotationY = -selection.height / 2 - 29 * unit;
-      if (Math.hypot(local.x, local.y - rotationY) <= radius) return "rotate" as const;
+      if (Math.hypot(local.x, local.y - rotationY) <= radius) return { type: "rotate" };
 
-      const corners = [
-        { x: -selection.width / 2, y: -selection.height / 2 },
-        { x: selection.width / 2, y: -selection.height / 2 },
-        { x: selection.width / 2, y: selection.height / 2 },
-        { x: -selection.width / 2, y: selection.height / 2 },
+      const handles: Array<{ handle: ResizeHandle; x: number; y: number }> = [
+        { handle: "nw", x: -selection.width / 2, y: -selection.height / 2 },
+        { handle: "n", x: 0, y: -selection.height / 2 },
+        { handle: "ne", x: selection.width / 2, y: -selection.height / 2 },
+        { handle: "e", x: selection.width / 2, y: 0 },
+        { handle: "se", x: selection.width / 2, y: selection.height / 2 },
+        { handle: "s", x: 0, y: selection.height / 2 },
+        { handle: "sw", x: -selection.width / 2, y: selection.height / 2 },
+        { handle: "w", x: -selection.width / 2, y: 0 },
       ];
-      if (corners.some((corner) => Math.hypot(local.x - corner.x, local.y - corner.y) <= radius)) return "resize" as const;
-      if (Math.abs(local.x) <= selection.width / 2 && Math.abs(local.y) <= selection.height / 2) return "move" as const;
-      return "outside" as const;
+      const resizeHandle = handles.find((handle) => Math.hypot(local.x - handle.x, local.y - handle.y) <= radius);
+      if (resizeHandle) return { type: "resize", handle: resizeHandle.handle };
+      if (Math.abs(local.x) <= selection.width / 2 && Math.abs(local.y) <= selection.height / 2) return { type: "move" };
+      return { type: "outside" };
     },
     [overlayUnit],
   );
@@ -382,7 +397,7 @@ export default function Home() {
     const selection = pendingRef.current;
     if (selection) {
       const hit = hitTest(point, selection);
-      if (hit === "rotate") {
+      if (hit.type === "rotate") {
         const center = selectionCenter(selection);
         interactionRef.current = {
           type: "rotate",
@@ -392,15 +407,15 @@ export default function Home() {
         };
         return;
       }
-      if (hit === "resize") {
-        interactionRef.current = { type: "resize", origin: { ...selection } };
+      if (hit.type === "resize") {
+        interactionRef.current = { type: "resize", origin: { ...selection }, handle: hit.handle };
         return;
       }
-      if (hit === "move") {
+      if (hit.type === "move") {
         interactionRef.current = { type: "move", start: point, origin: { ...selection } };
         return;
       }
-      if (hit === "outside") {
+      if (hit.type === "outside") {
         applyPendingBlur(true);
         setIsInteracting(false);
         if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
@@ -451,11 +466,41 @@ export default function Home() {
     }
 
     if (interaction.type === "resize") {
-      const center = selectionCenter(interaction.origin);
+      const originCenter = selectionCenter(interaction.origin);
       const local = toLocal(point, interaction.origin);
       const unit = overlayUnit();
-      const width = Math.max(24 * unit, Math.abs(local.x) * 2);
-      const height = Math.max(24 * unit, Math.abs(local.y) * 2);
+      const minimum = 24 * unit;
+      const horizontal = interaction.handle.includes("e") ? 1 : interaction.handle.includes("w") ? -1 : 0;
+      const vertical = interaction.handle.includes("s") ? 1 : interaction.handle.includes("n") ? -1 : 0;
+      const anchor = {
+        x: horizontal === 0 ? 0 : (-horizontal * interaction.origin.width) / 2,
+        y: vertical === 0 ? 0 : (-vertical * interaction.origin.height) / 2,
+      };
+      const dragged = {
+        x:
+          horizontal === 0
+            ? 0
+            : horizontal > 0
+              ? Math.max(local.x, anchor.x + minimum)
+              : Math.min(local.x, anchor.x - minimum),
+        y:
+          vertical === 0
+            ? 0
+            : vertical > 0
+              ? Math.max(local.y, anchor.y + minimum)
+              : Math.min(local.y, anchor.y - minimum),
+      };
+      const width = horizontal === 0 ? interaction.origin.width : Math.abs(dragged.x - anchor.x);
+      const height = vertical === 0 ? interaction.origin.height : Math.abs(dragged.y - anchor.y);
+      const localCenter = {
+        x: horizontal === 0 ? 0 : (dragged.x + anchor.x) / 2,
+        y: vertical === 0 ? 0 : (dragged.y + anchor.y) / 2,
+      };
+      const radians = (interaction.origin.angle * Math.PI) / 180;
+      const center = {
+        x: originCenter.x + localCenter.x * Math.cos(radians) - localCenter.y * Math.sin(radians),
+        y: originCenter.y + localCenter.x * Math.sin(radians) + localCenter.y * Math.cos(radians),
+      };
       setPendingSelection({
         ...interaction.origin,
         x: center.x - width / 2,
