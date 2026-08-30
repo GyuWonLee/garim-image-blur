@@ -4,7 +4,6 @@ import {
   ChangeEvent,
   DragEvent,
   PointerEvent as ReactPointerEvent,
-  WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
   useRef,
@@ -69,6 +68,7 @@ function clamp(value: number, min: number, max: number) {
 
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const canvasViewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const sourceRef = useRef<HTMLCanvasElement | null>(null);
@@ -531,11 +531,6 @@ export default function Home() {
     setPan({ x: 0, y: 0 });
   }, []);
 
-  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    updateZoom(zoom + (event.deltaY < 0 ? 0.1 : -0.1));
-  };
-
   const undo = useCallback(() => {
     cancelSelection();
     const canvas = canvasRef.current;
@@ -613,6 +608,25 @@ export default function Home() {
   useEffect(() => {
     if (pendingSelection) renderOverlay(pendingSelection, true);
   }, [blurAmount, pendingSelection, renderOverlay, zoom]);
+
+  useEffect(() => {
+    const viewport = canvasViewportRef.current;
+    if (!viewport) return;
+
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setZoom((currentZoom) =>
+        clamp(
+          Math.round((currentZoom + (event.deltaY < 0 ? 0.1 : -0.1)) * 10) / 10,
+          MIN_ZOOM,
+          MAX_ZOOM,
+        ),
+      );
+    };
+
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", onWheel);
+  }, []);
 
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
@@ -766,7 +780,7 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="canvas-viewport" onWheel={handleWheel}>
+            <div ref={canvasViewportRef} className="canvas-viewport">
               <div
                 className="canvas-container"
                 style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}

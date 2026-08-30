@@ -387,6 +387,7 @@ footer { position: relative; z-index: 1; }
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  overscroll-behavior: contain;
   border: 1px solid rgba(255,255,255,.08);
   border-radius: 12px;
   background: rgba(7,9,7,.1);
