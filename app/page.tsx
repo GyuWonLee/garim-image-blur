@@ -12,6 +12,7 @@ import {
 
 type Point = { x: number; y: number };
 type Selection = { x: number; y: number; width: number; height: number; angle: number };
+type BlurRegion = Selection & { id: number; amount: number };
 type Notice = { message: string; tone: "success" | "error" } | null;
 type EditMode = "blur" | "pan";
 type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -72,6 +73,15 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
 
+function cloneRegions(regions: BlurRegion[]) {
+  return regions.map((region) => ({ ...region }));
+}
+
+function isPointInsideSelection(point: Point, selection: Selection) {
+  const local = toLocal(point, selection);
+  return Math.abs(local.x) <= selection.width / 2 && Math.abs(local.y) <= selection.height / 2;
+}
+
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canvasViewportRef = useRef<HTMLDivElement>(null);
@@ -79,9 +89,12 @@ export default function Home() {
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const sourceRef = useRef<HTMLCanvasElement | null>(null);
   const pendingRef = useRef<Selection | null>(null);
+  const blurRegionsRef = useRef<BlurRegion[]>([]);
+  const selectedRegionIdRef = useRef<number | null>(null);
+  const nextRegionIdRef = useRef(1);
   const interactionRef = useRef<Interaction | null>(null);
-  const undoRef = useRef<ImageData[]>([]);
-  const redoRef = useRef<ImageData[]>([]);
+  const undoRef = useRef<BlurRegion[][]>([]);
+  const redoRef = useRef<BlurRegion[][]>([]);
   const dragDepthRef = useRef(0);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -93,6 +106,7 @@ export default function Home() {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const [pendingSelection, setPendingSelectionState] = useState<Selection | null>(null);
+  const [selectedRegionId, setSelectedRegionId] = useState<number | null>(null);
   const [fileName, setFileName] = useState("");
   const [fileSize, setFileSize] = useState("");
   const [dimensions, setDimensions] = useState("");
@@ -120,6 +134,35 @@ export default function Home() {
     if (!overlay) return 1;
     const width = overlay.getBoundingClientRect().width;
     return width > 0 ? overlay.width / width : 1;
+  }, []);
+
+  const renderComposite = useCallback((regions = blurRegionsRef.current) => {
+    const canvas = canvasRef.current;
+    const source = sourceRef.current;
+    const context = canvas?.getContext("2d", { willReadFrequently: true });
+    if (!canvas || !source || !context) return;
+
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(source, 0, 0);
+
+    for (const region of regions) {
+      const snapshot = document.createElement("canvas");
+      snapshot.width = canvas.width;
+      snapshot.height = canvas.height;
+      snapshot.getContext("2d")?.drawImage(canvas, 0, 0);
+
+      const center = selectionCenter(region);
+      context.save();
+      context.translate(center.x, center.y);
+      context.rotate((region.angle * Math.PI) / 180);
+      context.beginPath();
+      context.rect(-region.width / 2, -region.height / 2, region.width, region.height);
+      context.clip();
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.filter = `blur(${region.amount}px)`;
+      context.drawImage(snapshot, 0, 0);
+      context.restore();
+    }
   }, []);
 
   const renderOverlay = useCallback(
@@ -212,14 +255,21 @@ export default function Home() {
     [renderOverlay],
   );
 
-  const cancelSelection = useCallback(() => {
+  const clearSelection = useCallback(() => {
     pendingRef.current = null;
     interactionRef.current = null;
+    selectedRegionIdRef.current = null;
     setPendingSelectionState(null);
+    setSelectedRegionId(null);
     setIsInteracting(false);
     const overlay = overlayRef.current;
     overlay?.getContext("2d")?.clearRect(0, 0, overlay.width, overlay.height);
   }, []);
+
+  const cancelSelection = useCallback(() => {
+    renderComposite();
+    clearSelection();
+  }, [clearSelection, renderComposite]);
 
   const loadFile = useCallback(
     (file: File, source: "file" | "clipboard" = "file") => {
@@ -253,6 +303,9 @@ export default function Home() {
         source.height = height;
         source.getContext("2d")?.drawImage(canvas, 0, 0);
         sourceRef.current = source;
+        blurRegionsRef.current = [];
+        selectedRegionIdRef.current = null;
+        nextRegionIdRef.current = 1;
         undoRef.current = [];
         redoRef.current = [];
         setHistoryVersion((version) => version + 1);
@@ -320,37 +373,29 @@ export default function Home() {
   const applyPendingBlur = useCallback(
     (announce = true) => {
       const selection = pendingRef.current;
-      const canvas = canvasRef.current;
-      const context = canvas?.getContext("2d", { willReadFrequently: true });
-      if (!canvas || !context || !selection || selection.width < 4 || selection.height < 4) return false;
+      if (!selection || selection.width < 4 || selection.height < 4) return false;
 
-      undoRef.current.push(context.getImageData(0, 0, canvas.width, canvas.height));
+      undoRef.current.push(cloneRegions(blurRegionsRef.current));
       if (undoRef.current.length > 20) undoRef.current.shift();
       redoRef.current = [];
 
-      const snapshot = document.createElement("canvas");
-      snapshot.width = canvas.width;
-      snapshot.height = canvas.height;
-      snapshot.getContext("2d")?.drawImage(canvas, 0, 0);
-
-      const center = selectionCenter(selection);
-      context.save();
-      context.translate(center.x, center.y);
-      context.rotate((selection.angle * Math.PI) / 180);
-      context.beginPath();
-      context.rect(-selection.width / 2, -selection.height / 2, selection.width, selection.height);
-      context.clip();
-      context.setTransform(1, 0, 0, 1, 0, 0);
-      context.filter = `blur(${blurAmount}px)`;
-      context.drawImage(snapshot, 0, 0);
-      context.restore();
-
-      cancelSelection();
+      const selectedId = selectedRegionIdRef.current;
+      const region: BlurRegion = {
+        ...selection,
+        id: selectedId ?? nextRegionIdRef.current++,
+        amount: blurAmount,
+      };
+      const nextRegions = selectedId === null
+        ? [...blurRegionsRef.current, region]
+        : blurRegionsRef.current.map((current) => current.id === selectedId ? region : current);
+      blurRegionsRef.current = nextRegions;
+      renderComposite(nextRegions);
+      clearSelection();
       setHistoryVersion((version) => version + 1);
-      if (announce) showNotice("선택한 영역에 블러를 적용했어요.", "success");
+      if (announce) showNotice(selectedId === null ? "선택한 영역에 블러를 적용했어요." : "블러 영역의 편집 내용을 반영했어요.", "success");
       return true;
     },
-    [blurAmount, cancelSelection, showNotice],
+    [blurAmount, clearSelection, renderComposite, showNotice],
   );
 
   const hitTest = useCallback(
@@ -423,7 +468,22 @@ export default function Home() {
       }
     }
 
+    const appliedRegion = [...blurRegionsRef.current]
+      .reverse()
+      .find((region) => isPointInsideSelection(point, region));
+    if (appliedRegion) {
+      selectedRegionIdRef.current = appliedRegion.id;
+      setSelectedRegionId(appliedRegion.id);
+      setBlurAmount(appliedRegion.amount);
+      renderComposite(blurRegionsRef.current.filter((region) => region.id !== appliedRegion.id));
+      setPendingSelection(appliedRegion);
+      interactionRef.current = { type: "move", start: point, origin: { ...appliedRegion } };
+      return;
+    }
+
     pendingRef.current = null;
+    selectedRegionIdRef.current = null;
+    setSelectedRegionId(null);
     setPendingSelectionState(null);
     interactionRef.current = { type: "draw", start: point };
     renderOverlay({ x: point.x, y: point.y, width: 0, height: 0, angle: 0 }, false);
@@ -576,42 +636,52 @@ export default function Home() {
     setPan({ x: 0, y: 0 });
   }, []);
 
-  const undo = useCallback(() => {
-    cancelSelection();
-    const canvas = canvasRef.current;
-    const context = canvas?.getContext("2d", { willReadFrequently: true });
-    const previous = undoRef.current.pop();
-    if (!canvas || !context || !previous) return;
-    redoRef.current.push(context.getImageData(0, 0, canvas.width, canvas.height));
-    context.putImageData(previous, 0, 0);
+  const deleteActiveRegion = useCallback(() => {
+    const selectedId = selectedRegionIdRef.current;
+    if (selectedId === null) return false;
+    undoRef.current.push(cloneRegions(blurRegionsRef.current));
+    if (undoRef.current.length > 20) undoRef.current.shift();
+    redoRef.current = [];
+    const nextRegions = blurRegionsRef.current.filter((region) => region.id !== selectedId);
+    blurRegionsRef.current = nextRegions;
+    renderComposite(nextRegions);
+    clearSelection();
     setHistoryVersion((version) => version + 1);
-  }, [cancelSelection]);
+    showNotice("선택한 블러 영역을 삭제했어요.", "success");
+    return true;
+  }, [clearSelection, renderComposite, showNotice]);
+
+  const undo = useCallback(() => {
+    const previous = undoRef.current.pop();
+    if (!previous) return;
+    redoRef.current.push(cloneRegions(blurRegionsRef.current));
+    blurRegionsRef.current = cloneRegions(previous);
+    clearSelection();
+    renderComposite(previous);
+    setHistoryVersion((version) => version + 1);
+  }, [clearSelection, renderComposite]);
 
   const redo = useCallback(() => {
-    cancelSelection();
-    const canvas = canvasRef.current;
-    const context = canvas?.getContext("2d", { willReadFrequently: true });
     const next = redoRef.current.pop();
-    if (!canvas || !context || !next) return;
-    undoRef.current.push(context.getImageData(0, 0, canvas.width, canvas.height));
-    context.putImageData(next, 0, 0);
+    if (!next) return;
+    undoRef.current.push(cloneRegions(blurRegionsRef.current));
+    blurRegionsRef.current = cloneRegions(next);
+    clearSelection();
+    renderComposite(next);
     setHistoryVersion((version) => version + 1);
-  }, [cancelSelection]);
+  }, [clearSelection, renderComposite]);
 
   const reset = useCallback(() => {
-    const canvas = canvasRef.current;
-    const source = sourceRef.current;
-    const context = canvas?.getContext("2d", { willReadFrequently: true });
-    if (!canvas || !source || !context) return;
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(source, 0, 0);
+    if (!sourceRef.current) return;
+    blurRegionsRef.current = [];
     undoRef.current = [];
     redoRef.current = [];
-    cancelSelection();
+    renderComposite([]);
+    clearSelection();
     resetView();
     setHistoryVersion((version) => version + 1);
     showNotice("원본과 기본 화면으로 되돌렸어요.", "success");
-  }, [cancelSelection, resetView, showNotice]);
+  }, [clearSelection, renderComposite, resetView, showNotice]);
 
   const download = useCallback(() => {
     if (pendingRef.current) {
@@ -712,6 +782,11 @@ export default function Home() {
         event.preventDefault();
         cancelSelection();
       }
+      if ((event.key === "Delete" || event.key === "Backspace") && !isFormControl && selectedRegionIdRef.current !== null) {
+        event.preventDefault();
+        deleteActiveRegion();
+        return;
+      }
       if (!(event.ctrlKey || event.metaKey)) return;
       if (event.key.toLowerCase() === "z") {
         event.preventDefault();
@@ -733,7 +808,7 @@ export default function Home() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cancelSelection, download, hasImage, nudgeActiveTarget, redo, undo, updateZoom, zoom]);
+  }, [cancelSelection, deleteActiveRegion, download, hasImage, nudgeActiveTarget, redo, undo, updateZoom, zoom]);
 
   useEffect(() => () => {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -873,6 +948,9 @@ export default function Home() {
                     <button type="button" onClick={() => updateSelectionAngle(0)}>0°</button>
                     <button type="button" onClick={() => updateSelectionAngle(pendingSelection.angle + 15)}>+15°</button>
                   </div>
+                  {selectedRegionId !== null && (
+                    <button className="delete-region-button" type="button" onClick={deleteActiveRegion}>블러 영역 삭제 (Delete)</button>
+                  )}
                   <button className="cancel-selection-button" type="button" onClick={cancelSelection}>선택 취소 (Esc)</button>
                 </>
               ) : (
@@ -882,11 +960,11 @@ export default function Home() {
 
             <div className="tip-card">
               <span>TIP</span>
-              <p>‘블러 선택’에서는 사각형이, ‘사진 이동’에서는 이미지가 방향키를 따라 움직여요.</p>
+              <p>적용된 블러를 클릭하면 다시 편집할 수 있어요. Delete 키로 선택한 블러를 삭제할 수 있습니다.</p>
             </div>
 
             <div className="export-actions">
-              <button className="apply-button" type="button" onClick={() => applyPendingBlur(true)} disabled={!pendingSelection}><span>✓</span> 블러 적용</button>
+              <button className="apply-button" type="button" onClick={() => applyPendingBlur(true)} disabled={!pendingSelection}><span>✓</span> {selectedRegionId === null ? "블러 적용" : "편집 저장"}</button>
               <button className="copy-button" type="button" onClick={copyToClipboard}><span>▣</span> 이미지 자체 복사</button>
               <button className="save-button" type="button" onClick={download}><span>↓</span> PNG 저장</button>
             </div>

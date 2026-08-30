@@ -556,6 +556,21 @@ footer { position: relative; z-index: 1; }
   font-weight: 800;
 }
 
+.delete-region-button {
+  width: 100%;
+  height: 34px;
+  margin-top: 12px;
+  border: 1px solid rgba(255, 104, 144, .55);
+  border-radius: 7px;
+  background: rgba(255, 73, 124, .1);
+  color: #ff9ab7;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.delete-region-button:hover { background: rgba(255, 73, 124, .18); border-color: #ff7ca1; }
+
 .tip-card {
   padding: 14px 15px;
   display: flex;
